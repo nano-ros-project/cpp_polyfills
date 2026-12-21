@@ -13,6 +13,18 @@
 // <http://creativecommons.org/publicdomain/zero/1.0/>.
 ///
 
+// nano-ros: AUTHORED, mirroring tl_expected 1.3.2's `tl_expected/expected.hpp`
+// (ros-humble-tl-expected 1.3.2-1jammy, see UPSTREAM.toml). Upstream's file
+// unchanged except for its two uses of headers a freestanding C++
+// implementation does not provide:
+//
+//   <functional>  removed; its one use, `std::mem_fn(f)(args...)` in
+//                 `detail::invoke`, is `detail::nros_mem_call_`, the same
+//                 INVOKE of a pointer to member, defined just above it.
+//   <cassert>     is <assert.h>, which declares the same `assert`.
+//
+// Everything else, deprecation message included, is upstream's.
+
 #ifndef SILENCE_DEPRECATION_WARNINGS
 #if defined(_MSC_VER) || defined(__clang__) || defined(__GNUC__)
 #pragma message( \
@@ -28,7 +40,6 @@
 #define TL_EXPECTED_VERSION_PATCH 0
 
 #include <exception>
-#include <functional>
 #include <type_traits>
 #include <utility>
 
@@ -61,7 +72,7 @@
 #if !defined(TL_ASSERT)
 //can't have assert in constexpr in C++11 and GCC 4.9 has a compiler bug
 #if (TL_CPLUSPLUS > 201103L) && !defined(TL_EXPECTED_GCC49)
-#include <cassert>
+#include <assert.h>
 #define TL_ASSERT(x) assert(x)
 #else
 #define TL_ASSERT(x)
@@ -294,6 +305,36 @@ template <class T> struct is_const_or_const_ref<T const &> : std::true_type {};
 template <class T> struct is_const_or_const_ref<T const> : std::true_type {};
 #endif
 
+// nano-ros: `std::mem_fn(f)(args...)`, without <functional>. INVOKE of a
+// pointer to member: on the object itself when it is (derived from) the
+// member's class, else through `*` (a pointer or smart pointer), for a member
+// function and a data member. `std::reference_wrapper` (also <functional>) is
+// not unwrapped.
+template <int N> struct nros_rank_ : nros_rank_<N - 1> {};
+template <> struct nros_rank_<0> {};
+template <class Pm, class Obj, class... Args>
+constexpr auto nros_mem_call_(nros_rank_<1>, Pm pm, Obj &&obj, Args &&...args) noexcept(
+    noexcept((std::forward<Obj>(obj).*pm)(std::forward<Args>(args)...)))
+    -> decltype((std::forward<Obj>(obj).*pm)(std::forward<Args>(args)...)) {
+  return (std::forward<Obj>(obj).*pm)(std::forward<Args>(args)...);
+}
+template <class Pm, class Obj, class... Args>
+constexpr auto nros_mem_call_(nros_rank_<0>, Pm pm, Obj &&obj, Args &&...args) noexcept(
+    noexcept(((*std::forward<Obj>(obj)).*pm)(std::forward<Args>(args)...)))
+    -> decltype(((*std::forward<Obj>(obj)).*pm)(std::forward<Args>(args)...)) {
+  return ((*std::forward<Obj>(obj)).*pm)(std::forward<Args>(args)...);
+}
+template <class Pm, class Obj>
+constexpr auto nros_mem_call_(nros_rank_<1>, Pm pm, Obj &&obj) noexcept
+    -> decltype(std::forward<Obj>(obj).*pm) {
+  return std::forward<Obj>(obj).*pm;
+}
+template <class Pm, class Obj>
+constexpr auto nros_mem_call_(nros_rank_<0>, Pm pm, Obj &&obj) noexcept(
+    noexcept((*std::forward<Obj>(obj)).*pm)) -> decltype((*std::forward<Obj>(obj)).*pm) {
+  return (*std::forward<Obj>(obj)).*pm;
+}
+
 // std::invoke from C++17
 // https://stackoverflow.com/questions/38288042/c11-14-invoke-workaround
 template <
@@ -304,9 +345,9 @@ template <
 #endif
     typename = enable_if_t<std::is_member_pointer<decay_t<Fn>>::value>, int = 0>
 constexpr auto invoke(Fn &&f, Args &&...args) noexcept(
-    noexcept(std::mem_fn(f)(std::forward<Args>(args)...)))
-    -> decltype(std::mem_fn(f)(std::forward<Args>(args)...)) {
-  return std::mem_fn(f)(std::forward<Args>(args)...);
+    noexcept(nros_mem_call_(nros_rank_<1>{}, f, std::forward<Args>(args)...)))
+    -> decltype(nros_mem_call_(nros_rank_<1>{}, f, std::forward<Args>(args)...)) {
+  return nros_mem_call_(nros_rank_<1>{}, f, std::forward<Args>(args)...);
 }
 
 template <typename Fn, typename... Args,
